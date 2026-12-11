@@ -3,6 +3,8 @@
 Binance USDT 本位永续合约的横截面因子研究流程：数据 → 因子 → 评估 → 带成本回测 → 合成与样本外检验 → 报告。
 示例报告见 [`reports/sample_synthetic/report.md`](reports/sample_synthetic/report.md)（合成数据）。
 
+**English overview:** A Python research pipeline for cross-sectional cryptocurrency factors, including cost-aware backtesting, funding payments, and walk-forward evaluation. The documented end-to-end validation uses synthetic data; live Binance data ingestion has not been verified in the recorded environment. Initial implementation was developed with substantial Claude coding assistance; see [CLAUDE.md](CLAUDE.md) for development context.
+
 ## 快速开始
 
 ```bash
