@@ -6,7 +6,7 @@
 
 报告中每个结论都标注【样本内】或【样本外】：
 - 【样本内】：用全样本数据评估（或用全样本估计参数后在同一段数据上评估），结果偏乐观；
-- 【样本外】：评估区间的数据没有参与任何参数估计（walk-forward 或训练/测试切分）。
+- 【样本外】：评估时仅使用当时已知的信息估计权重（walk-forward 或训练/测试切分）。
 """
 
 import argparse
@@ -43,14 +43,15 @@ def _data_overview(cfg, panel, universe) -> dict:
     return {"source": source, "start": panel.dates[0].date(), "end": panel.dates[-1].date(),
             "n_symbols": len(meta), "n_delisted": int((meta["status"] == "DELISTED").sum()),
             "avg_universe": float(universe.sum(axis=1)[universe.sum(axis=1) > 0].mean()),
-            "top_n": cfg.top_n}
+            "top_n": cfg.top_n, "adv_lookback": cfg.adv_lookback, "min_history": cfg.min_history}
 
 
 def run(cfg: ResearchConfig, out: Path, window: int = 365, refit: int = 30) -> Path:
     out.mkdir(parents=True, exist_ok=True)
     panel, universe, signals = prepare(cfg)
     res = {n: evaluate_factor(f, panel, universe) for n, f in signals.items()}
-    ctx = {"overview": _data_overview(cfg, panel, universe), "summary": summary_table(res),
+    ctx = {"window": window, "refit": refit,
+           "overview": _data_overview(cfg, panel, universe), "summary": summary_table(res),
            "decay": pd.DataFrame({n: r["decay"]["rank_ic"] for n, r in res.items()}).T,
            "corr": factor_corr_matrix(signals, universe)}
     ctx["wf_table"], navs, weights = walk_forward_study(signals, panel, universe, window, refit)

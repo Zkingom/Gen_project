@@ -33,7 +33,7 @@ RAW_FUNDING_COLUMNS = [
 # 清洗后的存储格式（parquet，每个标的一个文件）
 # ---------------------------------------------------------------------------
 
-# 数值列一律 float32：日线价格 7 位有效数字足够，内存减半（主人本地只有 ~5GB）
+# 数值列一律 float32：以约 7 位有效数字换取相对 float64 减半的存储开销
 KLINE_FLOAT_COLUMNS = [
     "open", "high", "low", "close", "volume", "quote_volume",
     "taker_buy_volume", "taker_buy_quote_volume",
