@@ -23,15 +23,17 @@ def md_table(df: pd.DataFrame, fmt=None, index_name: str = "") -> str:
 
 def _overview(o: dict) -> str:
     warn = ""
-    if o["source"] != "binance":
+    if o["source"] == "synthetic":
         warn = ("\n> ⚠️ **本报告基于合成数据**（`cryptodata/synthetic.py`），数据里人为植入了反转、动量、"
                 "资金费率三种弱信号。所有数字只用于验证研究流程是否正确，**不代表真实市场规律**。"
                 "切换到真实数据见 `docs/PROGRESS.md`。\n")
+    elif o["source"] != "binance":
+        warn = "\n> **数据来源未确认**。请核对数据目录及构建记录。\n"
     return f"""## 1. 数据概况
 {warn}
 - 数据源：`{o['source']}`；区间 {o['start']} ~ {o['end']}
-- 标的总数 {o['n_symbols']}（其中 **{o['n_delisted']} 个在样本期内下架**，全部保留在研究样本中以避免幸存者偏差）
-- 股票池：每天按过去 30 天平均成交额取前 {o['top_n']} 名（上市满 60 天），平均每天 {o['avg_universe']:.1f} 个标的
+- 本地数据仓库标的总数 {o['n_symbols']}（其中 **{o['n_delisted']} 个疑似下架**，最后有效收盘价距仓库末日超过 3 天）
+- 股票池：每天按过去 {o['adv_lookback']} 天平均成交额取前 {o['top_n']} 名（至少 {o['min_history']} 个有效收盘价），非空日平均 {o['avg_universe']:.1f} 个标的
 """
 
 
@@ -41,16 +43,16 @@ def _single_factor_conclusions(s: pd.DataFrame) -> list[str]:
     sig_neg = s.index[s["t"] < -2].tolist()
     weak = s.index[s["t"].abs() <= 2].tolist()
     if sig_pos:
-        out.append(f"{IS} 与先验方向一致且显著（t>2）的因子：{', '.join(sig_pos)}；"
-                   f"其中 RankIC 最高的是 {s['RankIC'].idxmax()}（{s['RankIC'].max():.3f}）。")
+        best = s.loc[sig_pos, "RankIC"].idxmax()
+        out.append(f"{IS} 方向与先验一致且 t>2 的因子：{', '.join(sig_pos)}；"
+                   f"其中 RankIC 最高的是 {best}（{s.loc[best, 'RankIC']:.3f}）。")
     if sig_neg:
-        out.append(f"{IS} 显著但方向与先验**相反**的因子：{', '.join(sig_neg)}——"
-                   "要么先验错了，要么这段样本有特殊性，需要样本外确认后才能改方向。")
+        out.append(f"{IS} t<−2 且方向与先验**相反**的因子：{', '.join(sig_neg)}。")
     if weak:
-        out.append(f"{IS} 不显著（|t|≤2）的因子：{', '.join(weak)}，单独使用没有可靠的预测力。")
-    fast = s["rank_autocorr"].idxmin()
-    out.append(f"{IS} 换手最高的是 {fast}（排名自相关 {s.loc[fast, 'rank_autocorr']:.2f}），"
-               "交易成本对它的侵蚀最大。")
+        out.append(f"{IS} |t|≤2 的因子：{', '.join(weak)}，该样本中的方向证据较弱。")
+    if s["top_turnover"].notna().any():
+        fast = s["top_turnover"].idxmax()
+        out.append(f"{IS} 最高组成分换手率最大的是 {fast}（{s.loc[fast, 'top_turnover']:.1%}）。")
     return out
 
 
@@ -96,7 +98,7 @@ def _correlation(ctx) -> str:
 
 **结论**
 
-- {IS} 相关性较高的因子对：{txt}。高相关的因子在合成时信息重复，等权会变相给这类信号更高权重。
+- {IS} 相关性较高的因子对：{txt}。正相关可能重复暴露，负相关可能抵消部分暴露。
 """
 
 
@@ -112,8 +114,8 @@ def _composite(ctx) -> str:
     gap = t.loc[is_row, "sharpe"] - t.loc[oos_row, "sharpe"]
     return f"""## 4. 因子合成：等权 vs IC 加权，样本内 vs 样本外
 
-三种方法都在同一段样本外区间（{ctx['oos_start']} 起）评估；多空组合，每日调仓，
-扣除 0.05% 手续费 + 0.05% 滑点和资金费。walk-forward 窗口 365 天、每 30 天重估一次。
+三种方法都在同一区间（{ctx['oos_start']} 起）评估；多空组合，每日调仓，
+扣除 0.05% 手续费 + 0.05% 滑点和资金费。walk-forward 窗口 {ctx['window']} 天、每 {ctx['refit']} 天重估一次。
 
 {md_table(t, fmt, "合成方式")}
 
@@ -127,7 +129,7 @@ def _composite(ctx) -> str:
 
 - {IS} 用全样本权重时，夏普 {t.loc[is_row, 'sharpe']:.2f}、RankIC {t.loc[is_row, 'RankIC']:.4f}。
 - {OOS} 用 walk-forward 权重时，夏普 {t.loc[oos_row, 'sharpe']:.2f}、RankIC {t.loc[oos_row, 'RankIC']:.4f}，
-  比样本内低 {gap:.2f} 个夏普单位——这就是"用未来数据估计权重"带来的虚高部分。
+  全样本权重与滚动权重的夏普差值（前者减后者）为 {gap:+.2f}。
 - {OOS} 等权合成（不估计任何参数）夏普 {t.loc[eq_row, 'sharpe']:.2f}。
 """
 
@@ -139,10 +141,7 @@ def _costs(ctx) -> str:
     g_show.columns = [f"每 {c} 天调仓" for c in g.columns]
     at10 = g.loc[0.001]
     m = ctx["net_metrics"]
-    neg = [f"{f} 天" for f in g.columns if (g[f] < 0).any()]
     top_cost = g.index.max() * 1e4
-    neg_txt = (f"调仓频率为 {', '.join(neg)} 时，成本升到 {top_cost:.0f}bp 以内夏普即转负。" if neg
-               else f"在 {top_cost:.0f}bp 以内的成本下各调仓频率夏普都为正（合成数据信号偏强，真实数据通常没这么乐观）。")
     return f"""## 5. 成本敏感性 {OOS}
 
 对象：walk-forward IC 加权合成因子的多空组合（样本外区间）。
@@ -156,9 +155,8 @@ def _costs(ctx) -> str:
 - {OOS} 默认设置（每日调仓、单边 10bp）：年化 {m['ann_return']:.1%}，夏普 {m['sharpe']:.2f}，
   最大回撤 {m['max_drawdown']:.1%}，日均换手 {m['turnover_daily']:.0%}；
   手续费年化 {m['fee_ann']:.1%}、滑点 {m['slippage_ann']:.1%}、资金费 {m['funding_ann']:+.1%}（负数表示净收入）。
-- {OOS} 单边成本 10bp 时，夏普最高的调仓频率是每 {at10.idxmax()} 天（{at10.max():.2f}）。{neg_txt}
-- {OOS} 单边成本 {top_cost:.0f}bp 时，最优调仓频率变为每 {g.iloc[-1].idxmax()} 天（夏普 {g.iloc[-1].max():.2f}）。
-  成本越高，降低调仓频率越划算：少交易省下的成本超过了信号变"旧"损失的收益。
+- {OOS} 单边成本 10bp 时，夏普最高的调仓频率是每 {at10.idxmax()} 天（{at10.max():.2f}）。
+- {OOS} 单边成本 {top_cost:.0f}bp 时，表中夏普最高的调仓频率是每 {g.iloc[-1].idxmax()} 天（夏普 {g.iloc[-1].max():.2f}）。
 """
 
 
@@ -166,14 +164,16 @@ def _split_and_selection(ctx) -> str:
     fmt = {"RankIC": ".4f", "ICIR": ".3f", "t": ".2f", "ann_return": ".1%", "sharpe": ".2f",
            "max_dd": ".1%", "turnover": ".1%"}
     s = ctx["sel_summary"]
-    top = ctx["sel_table"].head(8)[["train_ic", "test_ic", "is_noise"]]
+    candidates = ctx["sel_table"]
+    n_noise = int(candidates["is_noise"].sum())
+    top = candidates.head(8)[["train_ic", "test_ic", "is_noise"]]
     return f"""## 6. 训练/测试切分与选择偏差
 
 ### 6.1 前半段训练、后半段测试（切分日 {ctx['split_date']}）
 
 {md_table(ctx['split'], fmt, "信号 / 区间")}
 
-### 6.2 选择偏差实验：在 26 个参数变体 + 40 个纯噪音因子中按训练集 IC 挑选
+### 6.2 选择偏差实验：在 {len(candidates) - n_noise} 个参数变体 + {n_noise} 个纯噪音因子中按训练集 IC 挑选
 
 {md_table(s, ".4f", "")}
 
@@ -183,16 +183,15 @@ def _split_and_selection(ctx) -> str:
 
 **结论**
 
-- {IS}→{OOS} 只在噪音因子里挑出的 Top-5，训练集 IC {s.iloc[1, 0]:+.4f}，测试集 {s.iloc[1, 1]:+.4f}：
-  噪音因子的"有效"完全来自运气，样本外消失。候选越多，样本内最优值被运气抬得越高。
-- {OOS} 有真实机制的因子（反转等）在测试集上 IC 基本保持，这是区分"真信号"和"挖出来的噪音"的唯一可靠办法。
+- {IS}→{OOS} 只在噪音因子里挑出的 Top-5，训练集 IC {s.iloc[1, 0]:+.4f}，测试集 {s.iloc[1, 1]:+.4f}。
+  这组随机对照用于观察按训练集排名挑选候选时的选择偏差。
 """
 
 
 def build_markdown(ctx: dict) -> str:
     parts = ["# 加密货币横截面因子研究报告\n",
              "标签说明：" + IS + " = 评估数据参与了因子挑选或参数估计，结果偏乐观；"
-             + OOS + " = 评估区间的数据没有参与任何估计。\n",
+             + OOS + " = 只使用决策时已知的信息估计权重，滚动估计可以纳入先前已实现的标签。\n",
              _overview(ctx["overview"]), _single_factor(ctx), _correlation(ctx),
              _composite(ctx), _costs(ctx), _split_and_selection(ctx)]
     return "\n".join(parts)

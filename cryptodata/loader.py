@@ -17,7 +17,7 @@ KLINE_FIELDS = ["open", "high", "low", "close", "volume", "quote_volume",
                 "taker_buy_volume", "taker_buy_quote_volume", "trades"]
 FUNDING_FIELDS = ["funding", "funding_count"]
 
-MAX_PANEL_BYTES = 1 << 30  # 1 GB：主人本地内存约 5GB，单步不能超过这个量级
+MAX_PANEL_BYTES = 1 << 30  # 1 GiB，限制单次加载的面板数据量估计值
 
 
 class Panel:
